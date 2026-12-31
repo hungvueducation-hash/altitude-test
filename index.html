@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đo độ cao theo tầng</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 560px; padding: 16px; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  button, input { font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #888; }
+  button { cursor: pointer; }
+  button.main { width: 100%; background: #1d4ed8; color: #fff; border: 0; margin-top: 8px; }
+  button:disabled { opacity: .5; cursor: default; }
+  input { width: 100%; box-sizing: border-box; }
+  .live { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+  .live div { border: 1px solid #888; border-radius: 8px; padding: 8px; }
+  .live b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  th, td { border-bottom: 1px solid #888; padding: 6px 4px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  .row button { flex: 1; }
+  #status { min-height: 24px; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Đo độ cao theo tầng</h1>
+<p>Đứng yên ở một tầng, nhập tên tầng, bấm <b>Ghi</b> và chờ 20 giây. Làm lần lượt từng tầng, cuối cùng <b>quay lại tầng đầu</b> đo thêm một lần để xem số có bị trôi không.</p>
+
+<div class="live">
+  <div>Độ cao (m)<b id="alt">–</b></div>
+  <div>Sai số độ cao (± m)<b id="altAcc">–</b></div>
+  <div>Sai số ngang (± m)<b id="acc">–</b></div>
+  <div>Số lần đọc<b id="count">0</b></div>
+</div>
+<p id="status">Đang xin quyền vị trí…</p>
+
+<input id="floor" placeholder="Tên tầng, ví dụ: 1, 2, B1" autocomplete="off">
+<button class="main" id="record">Ghi (20 giây)</button>
+
+<table>
+  <thead><tr><th>Tầng</th><th>Độ cao</th><th>So dòng đầu</th><th>± m</th><th>Có/tổng</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<div class="row">
+  <button id="copy">Chép kết quả</button>
+  <button id="undo">Xoá dòng cuối</button>
+  <button id="clear">Xoá hết</button>
+</div>
+<p>Số liệu chỉ lưu trong trình duyệt này. Trang không gửi gì đi và không lưu toạ độ.</p>
+
+<script>
+const SECONDS = 20;
+const KEY = 'altitude-test-v1';
+const $ = id => document.getElementById(id);
+let samples = null;   // mảng khi đang ghi, null khi không
+let count = 0;
+let saved = [];
+try { saved = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+
+const num = v => (typeof v === 'number' && Number.isFinite(v)) ? v : null;
+const fmt = v => v === null ? '–' : v.toFixed(1);
+function median(list) {
+  if (!list.length) return null;
+  const a = [...list].sort((x, y) => x - y), m = a.length >> 1;
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+let lastStamp = null;
+function onPosition(p) {
+  if (p.timestamp === lastStamp) return;   // cùng một lần đọc, không đếm hai lần
+  lastStamp = p.timestamp;
+  const c = p.coords;
+  const s = { alt: num(c.altitude), altAcc: num(c.altitudeAccuracy), acc: num(c.accuracy) };
+  $('alt').textContent = fmt(s.alt);
+  $('altAcc').textContent = fmt(s.altAcc);
+  $('acc').textContent = fmt(s.acc);
+  $('count').textContent = ++count;
+  if (samples) samples.push(s);
+  else $('status').textContent = s.alt === null ? 'Máy này đang không trả về độ cao.' : 'Sẵn sàng.';
+}
+function onError(e) {
+  $('status').textContent = e.code === 1
+    ? 'Bạn chưa cho phép vị trí. Bật quyền vị trí cho trang rồi tải lại.'
+    : 'Chưa đọc được vị trí: ' + e.message;
+}
+const options = { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 };
+
+if (!window.isSecureContext || !navigator.geolocation) {
+  $('status').textContent = 'Cần mở trang bằng HTTPS.';
+  $('record').disabled = true;
+} else {
+  navigator.geolocation.watchPosition(onPosition, onError, options);
+  // Đứng yên thì watchPosition có thể ngừng báo, nên hỏi thêm mỗi 2 giây.
+  setInterval(() => navigator.geolocation.getCurrentPosition(onPosition, () => {}, options), 2000);
+}
+
+function render() {
+  const base = saved.length ? saved[0].alt : null;
+  $('rows').replaceChildren(...saved.map(r => {
+    const diff = r.alt === null || base === null ? '–' : (r.alt - base >= 0 ? '+' : '') + (r.alt - base).toFixed(1);
+    const tr = document.createElement('tr');
+    for (const text of [r.floor, fmt(r.alt), diff, fmt(r.altAcc), r.withAlt + '/' + r.total]) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      tr.append(td);
+    }
+    return tr;
+  }));
+}
+function store() {
+  try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {}
+  render();
+}
+
+$('record').onclick = () => {
+  const floor = $('floor').value.trim();
+  if (!floor) { $('status').textContent = 'Nhập tên tầng trước.'; return; }
+  samples = [];
+  $('record').disabled = true;
+  let left = SECONDS;
+  $('status').textContent = `Đang ghi, còn ${left} giây. Đứng yên.`;
+  const timer = setInterval(() => {
+    if (--left > 0) { $('status').textContent = `Đang ghi, còn ${left} giây. Đứng yên.`; return; }
+    clearInterval(timer);
+    const alts = samples.map(s => s.alt).filter(v => v !== null);
+    saved.push({
+      floor,
+      time: new Date().toISOString(),
+      alt: median(alts),
+      altMin: alts.length ? Math.min(...alts) : null,
+      altMax: alts.length ? Math.max(...alts) : null,
+      altAcc: median(samples.map(s => s.altAcc).filter(v => v !== null)),
+      acc: median(samples.map(s => s.acc).filter(v => v !== null)),
+      withAlt: alts.length,
+      total: samples.length
+    });
+    samples = null;
+    $('record').disabled = false;
+    $('status').textContent = `Đã ghi tầng ${floor}.`;
+    store();
+  }, 1000);
+};
+
+$('copy').onclick = async () => {
+  const cols = ['floor', 'time', 'alt', 'altMin', 'altMax', 'altAcc', 'acc', 'withAlt', 'total'];
+  const text = [navigator.userAgent, cols.join(','),
+    ...saved.map(r => cols.map(k => k === 'floor' ? '"' + r[k].replaceAll('"', '""') + '"' : r[k] ?? '').join(','))].join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    $('status').textContent = 'Đã chép. Dán vào chat để gửi cho Claude.';
+  } catch {
+    prompt('Chép đoạn này:', text);
+  }
+};
+$('undo').onclick = () => { saved.pop(); store(); };
+$('clear').onclick = () => { if (confirm('Xoá hết số đã đo?')) { saved = []; store(); } };
+
+render();
+</script>
+</body>
+</html>
